@@ -12,7 +12,7 @@ own notification system emails you a link to an Approve/Reject button.
 Extracted from [nas-dashboard](https://github.com/codemastervy/nas-dashboard)
 and [smb-web-client](https://github.com/codemastervy/smb-web-client), where
 it's used in production. This repo is the documented reference copy — drop
-the two files into another repo to adopt it there.
+the workflow and the `scripts` folder into another repo to adopt it there.
 
 ---
 
@@ -66,17 +66,14 @@ once you copy it into a repo that has dependencies to check.
 
 ### 2. Make sure the paths match your repo
 
-The scripts assume:
+Three lines at the top of the workflow say where your files are. A file that
+doesn't exist is skipped, so a Python-only or npm-only repo works too.
 
-| Path | Used for |
-|---|---|
-| `backend/requirements.txt` | pip packages, pinned as `name==version` |
-| `frontend/package.json` + `frontend/package-lock.json` | npm packages |
-| `Dockerfile` (repo root) | `FROM python:...` / `FROM node:...` base images |
-
-If your repo is laid out differently, edit the paths in
-`scripts/apply_pip_updates.py`, `scripts/apply_docker_update.py`, and the
-`check` job's working directories in the workflow file.
+| Setting | Default | Used for |
+|---|---|---|
+| `REQUIREMENTS` | `backend/requirements.txt` | pip packages, pinned as `name==version` (extras, markers and comments are kept; lines with `--hash` are left alone) |
+| `NPM_DIR` | `frontend` | the folder with `package.json` + `package-lock.json` |
+| `DOCKERFILE` | `Dockerfile` | `FROM python:...` / `FROM node:...` base images (not ones pinned by `@sha256`) |
 
 ### 3. Your repo needs its own CI workflow
 
@@ -130,6 +127,18 @@ thing run.
 
 ---
 
+## What the approval shows
+
+The run's summary, and later the pull request, list every change with a link and
+mark the **major** ones. Below that are known security problems in the versions
+you use now (`pip-audit` and `npm audit`), including ones an update here can't fix.
+
+You get exactly what you approved: the versions in that list, not whatever is
+newest by the time you click. Install scripts of new npm versions don't run in
+the job that can write to your repo.
+
+---
+
 ## Gotchas found by actually running this
 
 Nothing below is theoretical — each of these broke a real run before it was
@@ -158,6 +167,10 @@ started with, not just a version bump. `check_docker_base.py` matches on the
 same number of dot-separated components as what's currently pinned, so a
 major-only pin only ever gets offered another major-only tag.
 
+**npm refuses the new versions together (`ERESOLVE`).** One package may not
+support another's new major version yet. The `apply` job then fails before
+opening a pull request. Update that one by hand, or wait for the next round.
+
 **Testing "does it correctly refuse to merge a broken update" is worth
 doing once.** Push a deliberately broken dependency on a branch, open a PR,
 and confirm `gh pr merge` is refused with something like *"3 of 3 required
@@ -175,12 +188,12 @@ user.name`/`user.email` near the top of the `apply` job), not as
 is what makes it show up in your own commit history and contribution graph.
 Change those two lines if you'd rather it stay attributed to the bot.
 
-The email used there has to match a **verified email on your GitHub
-account**, or the commit will show the right name but won't link to your
-profile and won't count toward your contribution graph. Check with:
+Use your GitHub **noreply address** there, not your real email: workflow files and
+commits in a public repo can be read by anyone. Commits with it still link to
+your profile and count toward your contribution graph. This prints it:
 
 ```bash
-gh api user/emails
+gh api user -q '"\(.id)+\(.login)@users.noreply.github.com"'
 ```
 
 ---
@@ -189,16 +202,15 @@ gh api user/emails
 
 ```
 examples/bimonthly-dependency-update.yml            the workflow itself
+scripts/deps_common.py                              the settings and version reading the others share
 scripts/check_docker_base.py                        finds newer Docker Hub tags on the same track
-scripts/summarize_updates.py                         turns the three *-outdated.json files into one markdown summary
-scripts/apply_pip_updates.py                          bumps backend/requirements.txt to the versions found
+scripts/summarize_updates.py                         turns the reports into summary.md and security.md
+scripts/apply_pip_updates.py                          bumps the requirements file to the versions found
+scripts/apply_npm_updates.py                          bumps package.json to the versions found
 scripts/apply_docker_update.py                        rewrites Dockerfile FROM lines to the versions found
 ```
 
-`npm` updates are applied with
-[`npm-check-updates`](https://github.com/raineorshine/npm-check-updates) at
-run time (`npx --yes npm-check-updates -u`), not a custom script — it already
-does this well.
+Tests: `python -m pytest` (needs `pytest`). They never go online.
 
 ---
 
