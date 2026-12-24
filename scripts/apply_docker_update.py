@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
 """Rewrite Dockerfile FROM lines using docker-outdated.json."""
-import json
-import re
+import os
 
-with open("docker-outdated.json") as fh:
-    updates = {u["image"]: (u["current"], u["latest"]) for u in json.load(fh)}
+from deps_common import DOCKERFILE, FROM_RE, load
 
-path = "Dockerfile"
-text = open(path).read()
-for image, (current, latest) in updates.items():
-    text = text.replace(f"FROM {image}:{current}", f"FROM {image}:{latest}")
-open(path, "w").write(text)
+
+def bump(text, report):
+    latest = {(u["image"], u["current"]): u["latest"] for u in report}
+
+    def replace(m):
+        new = latest.get((m["image"].lower(), m["tag"]))
+        return f"{m['head']}{m['image']}:{new}" if new and not m["digest"] else m.group()
+    return FROM_RE.sub(replace, text)
+
+
+if __name__ == "__main__" and os.path.exists(DOCKERFILE):
+    with open(DOCKERFILE) as fh:
+        text = fh.read()
+    with open(DOCKERFILE, "w") as fh:
+        fh.write(bump(text, load("docker-outdated.json", [])))

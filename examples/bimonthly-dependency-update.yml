@@ -18,6 +18,12 @@ on:
 permissions:
   contents: read
 
+# Where your files are. A file that doesn't exist is skipped.
+env:
+  REQUIREMENTS: backend/requirements.txt
+  NPM_DIR: frontend
+  DOCKERFILE: Dockerfile
+
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -25,6 +31,8 @@ jobs:
       has_updates: ${{ steps.summarize.outputs.has_updates }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -34,14 +42,19 @@ jobs:
 
       - name: Check pip
         run: |
-          pip install -r backend/requirements.txt >/dev/null
+          [ -f "$REQUIREMENTS" ] || exit 0
+          pip install -r "$REQUIREMENTS" >/dev/null
           pip list --outdated --format=json > pip-outdated.json
+          # Exits 1 when it finds something; that must not end the run.
+          pipx run --spec pip-audit==2.10.1 pip-audit -r "$REQUIREMENTS" --format json --progress-spinner off > pip-audit.json || true
 
       - name: Check npm
         run: |
-          cd frontend
-          npm ci >/dev/null 2>&1
-          npm outdated --json > ../npm-outdated.json || true
+          [ -f "$NPM_DIR/package.json" ] || exit 0
+          (cd "$NPM_DIR" && npm ci --ignore-scripts) >/dev/null
+          # Both exit 1 when they find something.
+          (cd "$NPM_DIR" && npm outdated --json) > npm-outdated.json || true
+          (cd "$NPM_DIR" && npm audit --json) > npm-audit.json || true
 
       - name: Check Docker base images
         run: python3 scripts/check_docker_base.py > docker-outdated.json
@@ -49,14 +62,13 @@ jobs:
       - name: Summarize
         id: summarize
         run: |
-          python3 scripts/summarize_updates.py \
-            pip-outdated.json npm-outdated.json docker-outdated.json
+          python3 scripts/summarize_updates.py
           if [ -s summary.md ]; then
             echo "has_updates=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_updates=false" >> "$GITHUB_OUTPUT"
           fi
-          cat summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          cat summary.md security.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -66,6 +78,8 @@ jobs:
             npm-outdated.json
             docker-outdated.json
             summary.md
+            security.md
+          if-no-files-found: ignore
 
   # This job's only purpose is the `environment:` line below. A job that
   # targets an Environment with a required reviewer configured will not
@@ -90,6 +104,8 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -100,14 +116,17 @@ jobs:
         with:
           name: outdated-reports
 
-      - name: Bump backend/requirements.txt
+      - name: Bump the pip pins
         run: python3 scripts/apply_pip_updates.py
 
-      - name: Bump frontend dependencies (npm-check-updates)
+      - name: Bump the npm packages
         run: |
-          cd frontend
-          npx --yes npm-check-updates -u
-          npm install
+          python3 scripts/apply_npm_updates.py
+          if [ -f "$NPM_DIR/package.json" ]; then
+            # Install scripts of brand-new versions must not run in a job that may write to the repo.
+            cd "$NPM_DIR"
+            npm install --package-lock-only --ignore-scripts
+          fi
 
       - name: Bump Dockerfile base images
         run: python3 scripts/apply_docker_update.py
@@ -121,13 +140,15 @@ jobs:
           # what makes it show up in your own commit history and
           # contribution graph rather than the bot's.
           git config user.name "codemastervy"
-          git config user.email "isherveer@gmail.com"
+          git config user.email "109881198+codemastervy@users.noreply.github.com"
 
-          BRANCH="deps/bimonthly-$(date +%Y-%m-%d)"
+          # The run number keeps a second run on the same day apart.
+          BRANCH="deps/bimonthly-$(date +%Y-%m-%d)-$GITHUB_RUN_NUMBER"
           git checkout -b "$BRANCH"
           # The downloaded report files are inputs to the steps above, not
           # part of the update; without this `git add -A` commits them.
-          rm -f pip-outdated.json npm-outdated.json docker-outdated.json summary.md
+          REPORT=$(cat summary.md security.md)
+          rm -rf pip-outdated.json npm-outdated.json docker-outdated.json summary.md security.md scripts/__pycache__
           git add -A
 
           if git diff --cached --quiet; then
@@ -136,6 +157,7 @@ jobs:
           fi
 
           git commit -m "Bimonthly dependency update ($(date +%Y-%m-%d))"
+          gh auth setup-git
           git push -u origin "$BRANCH"
 
           # Pushes made with the workflow's own GITHUB_TOKEN do NOT trigger
@@ -149,7 +171,7 @@ jobs:
           # commit SHA and check name, not by which event caused the run.
           gh workflow run ci.yml --ref "$BRANCH"
 
-          BODY=$'Approved via the `dependency-approval` environment on '"$(date +%Y-%m-%d)"$'.\n\nThis still has to pass backend-tests, frontend-build and docker-build --\nrequired by branch protection on `main` -- before it can merge. If any of\nthose fail, this PR stays open, unmerged, for you to look at.'
+          BODY=$'Approved via the `dependency-approval` environment on '"$(date +%Y-%m-%d)"$'.\n\nThis still has to pass backend-tests, frontend-build and docker-build --\nrequired by branch protection on `main` -- before it can merge. If any of\nthose fail, this PR stays open, unmerged, for you to look at.\n\n'"$REPORT"
           PR_URL=$(gh pr create --title "Bimonthly dependency update ($(date +%Y-%m-%d))" --body "$BODY")
 
           # This does NOT merge immediately: it only takes effect once every

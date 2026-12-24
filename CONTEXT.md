@@ -118,6 +118,19 @@ GitHub API, not just reasoned about from the YAML:
   required checks — found the same way, by watching the `apply` job
   actually fail.
 
+## Why npm-check-updates is gone (December 2026)
+
+It ran after the approval and looked the versions up again, so a version
+published while the approval waited went in unlisted. It was also unpinned, and
+ran with a token that could write to the repo. `apply_npm_updates.py` now writes
+the approved versions, and install scripts are off in that job.
+
+The checks also listed every outdated pip package, including ones that only came
+along with others and that the `apply` job never touched. That could ask for an
+approval that changed nothing.
+
+`.github/workflows/check.yml` here only runs the tests of the scripts.
+
 ## What this doesn't do, on purpose
 
 - It doesn't try to detect *how risky* an update is (patch vs. minor vs.

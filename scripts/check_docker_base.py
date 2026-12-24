@@ -9,11 +9,12 @@ would silently change the pinning granularity as a side effect of a
 version bump.
 """
 import json
+import os
 import re
 import sys
 import urllib.request
 
-FROM_RE = re.compile(r'^FROM\s+([\w.-]+):([\w.-]+)', re.MULTILINE)
+from deps_common import DOCKERFILE, FROM_RE
 
 
 def _version_key(v: str) -> tuple:
@@ -46,26 +47,31 @@ def newest_tag(image: str, current: str) -> str | None:
     return f"{best}{suffix}" if best else None
 
 
-def main() -> None:
-    dockerfile = open("Dockerfile").read()
+def find_updates(dockerfile: str) -> list[dict]:
     updates = []
-    for image, current in FROM_RE.findall(dockerfile):
-        if image not in ("python", "node"):
+    images = dict.fromkeys((m["image"].lower(), m["tag"], bool(m["digest"])) for m in FROM_RE.finditer(dockerfile))
+    for image, current, has_digest in images:
+        if has_digest:
+            print(f"WARNING: {image}:{current} is pinned by digest, so it is not updated here", file=sys.stderr)
             continue
         try:
             newest = newest_tag(image, current)
         except Exception as exc:  # noqa: BLE001
             # Visible in the CI log rather than silently reporting "nothing
             # to update" when the real story is "the check itself failed".
-            print(f"WARNING: could not check {image}:{current}: {exc}",
-                  file=sys.stderr)
+            print(f"::warning::could not check {image}:{current}: {exc}", file=sys.stderr)
             continue
-        if newest and newest != current:
-            m_new = re.match(r'^([\d.]+)', newest)
-            m_cur = re.match(r'^([\d.]+)', current)
-            if _version_key(m_new.group(1)) > _version_key(m_cur.group(1)):
-                updates.append({"image": image, "current": current, "latest": newest})
-    json.dump(updates, sys.stdout, indent=2)
+        if newest and _version_key(newest.split("-")[0]) > _version_key(current.split("-")[0]):
+            updates.append({"image": image, "current": current, "latest": newest})
+    return updates
+
+
+def main() -> None:
+    text = ""
+    if os.path.exists(DOCKERFILE):
+        with open(DOCKERFILE) as fh:
+            text = fh.read()
+    json.dump(find_updates(text), sys.stdout, indent=2)
 
 
 if __name__ == "__main__":
